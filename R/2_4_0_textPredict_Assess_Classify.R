@@ -384,26 +384,65 @@ textLBAM <- function(
     lbam_update = FALSE
 ) {
 
+  # The copy bundled with the package ("" if it is missing from the installation)
+  bundled_file <- system.file("extdata",
+                              "The_L-BAM_Library.csv",
+                              package = "text")
+
+  # Updated copies live in the user's cache directory -- never inside the
+  # package installation: that directory may be read-only, and a failed
+  # download.file() removes its destination file, which used to delete the
+  # package's only copy and leave textLBAM()/textPredict() permanently
+  # broken (download.file(destfile = "") and read.csv("") errors).
+  cache_file <- file.path(tools::R_user_dir("text", which = "cache"),
+                          "The_L-BAM_Library.csv")
+
   if(lbam_update){
-    # download file
-    lbam_sheet_url <- "https://docs.google.com/spreadsheets/d/1K16JdK7zOmuRktqgaYs5sgaHnkUVwB9v6ERxZdd9iW8/export?format=csv&gid=0#gid=0/export?format=csv"
-    destfile <- system.file("extdata",
-                            "The_L-BAM_Library.csv",
-                            package = "text")
+    lbam_sheet_url <- paste0(
+      "https://docs.google.com/spreadsheets/d/",
+      "1K16JdK7zOmuRktqgaYs5sgaHnkUVwB9v6ERxZdd9iW8",
+      "/export?format=csv&gid=0")
 
+    # Download to a temporary file first, so a failed download never
+    # touches an existing working copy.
+    tmp <- tempfile(fileext = ".csv")
+    downloaded <- tryCatch({
+      status <- suppressWarnings(
+        utils::download.file(lbam_sheet_url,
+                             destfile = tmp,
+                             mode = "wb",
+                             quiet = TRUE))
+      status == 0 && file.exists(tmp) && file.size(tmp) > 0
+    },
+    error = function(e) FALSE)
 
-    download.file(lbam_sheet_url,
-                  destfile = destfile,
-                  mode = "wb",
-                  quiet = TRUE)
-
-    message(colourise("Successfully updated the L-BAM library. \n ", "green"))
+    if (downloaded) {
+      dir.create(dirname(cache_file), recursive = TRUE, showWarnings = FALSE)
+      file.copy(tmp, cache_file, overwrite = TRUE)
+      message(colourise("Successfully updated the L-BAM library. \n ", "green"))
+    } else {
+      message(colourise(
+        "Could not download the L-BAM library; using the existing local copy. \n ",
+        "brown"))
+    }
+    unlink(tmp)
   }
 
-  lbam <- utils::read.csv(
-    system.file("extdata",
-                "The_L-BAM_Library.csv",
-                package = "text"), skip = 6)
+  lbam_path <- if (file.exists(cache_file) && file.size(cache_file) > 0) {
+    cache_file
+  } else {
+    bundled_file
+  }
+
+  if (!nzchar(lbam_path) || !file.exists(lbam_path)) {
+    stop(
+      "No local copy of the L-BAM library was found. ",
+      "Run textLBAM(lbam_update = TRUE) with a working internet connection, ",
+      "or reinstall the text package."
+    )
+  }
+
+  lbam <- utils::read.csv(lbam_path, skip = 6)
 
   if (!is.null(columns)){
     lbam <- lbam[,columns]

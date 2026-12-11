@@ -368,7 +368,7 @@ model_address_lookup <- function(
     lbam_update
     ){
 
-  lbam <- textLBAM(lbam_update = TRUE)
+  lbam <- textLBAM(lbam_update = lbam_update)
 
   target_model <- lbam %>%
     dplyr::filter(Name == model_info) %>%

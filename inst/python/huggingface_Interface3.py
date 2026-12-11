@@ -969,32 +969,42 @@ def hgDLATKTransformerGetEmbedding(text_strings,
                 for input_ids in tokenIdsDict["input_ids"]
             ]
 
-            arr = encSelectedLayers[0]
-            n_emb_segments = arr.shape[0]
+            # generate_transformer_embeddings returns ONE array per batch
+            # (each shaped [segments_in_batch, padded_seq_len, dims, layers],
+            # padded to that batch's own max length). Flatten across ALL
+            # batches so every segment is kept; each segment is sliced to its
+            # own token count below, so per-batch padding differences do not
+            # matter.
+            seg_arrays = [
+                batch_arr[j]
+                for batch_arr in encSelectedLayers
+                for j in range(batch_arr.shape[0])
+            ]
+            n_emb_segments = len(seg_arrays)
 
             if debug:
                 print(f"decoded_tokens segments = {len(decoded_tokens)}")
-                print(f"encSelectedLayers[0] segments = {n_emb_segments}")
+                print(f"embedding segments (all batches) = {n_emb_segments}")
 
             # --- critical alignment: keep only the common number of segments ---
             if n_tok_segments != n_emb_segments:
                 n_common = min(n_tok_segments, n_emb_segments)
-                if debug:
-                    print(
-                        f"*** Segment mismatch for msgId={msgId}: "
-                        f"n_tok_segments={n_tok_segments}, "
-                        f"n_emb_segments={n_emb_segments}. "
-                        f"Keeping first {n_common} segments."
-                    )
+                print(
+                    f"Warning: segment mismatch for msgId={msgId}: "
+                    f"{n_tok_segments} token segments but "
+                    f"{n_emb_segments} embedding segments. "
+                    f"Keeping the first {n_common} segments; the embeddings "
+                    f"for this text may be incomplete."
+                )
                 decoded_tokens = decoded_tokens[:n_common]
-                arr = arr[:n_common, :, :]
+                seg_arrays = seg_arrays[:n_common]
             else:
                 n_common = n_tok_segments
 
             token_embeddings = []
             for seg_i in range(n_common):
                 n_tok_seg = len(decoded_tokens[seg_i])
-                seg_emb = arr[seg_i, :n_tok_seg, :].tolist()
+                seg_emb = seg_arrays[seg_i][:n_tok_seg, :].tolist()
                 token_embeddings.append(seg_emb)
 
             # extend global lists – all three get n_common entries
@@ -1079,6 +1089,7 @@ def hgDLATKTransformerGetEmbedding(text_strings,
     token_embeddings_all = []
     tokens_all = []
     msg_ids_all = []
+    token_msg_ids_all = []  # message id per SEGMENT (for token grouping)
     cf_ids_all = []
     for cfGrp in tqdm(cfGroups):
         # mIdSeen = set() #currently seen message ids
@@ -1139,38 +1150,49 @@ def hgDLATKTransformerGetEmbedding(text_strings,
                 for input_ids in tokenIdsDict["input_ids"]
             ]
 
-            arr = encSelectedLayers[0]
+            # Flatten the per-batch arrays into one entry per segment (see
+            # the same step in token-only mode above).
+            seg_arrays = [
+                batch_arr[j]
+                for batch_arr in encSelectedLayers
+                for j in range(batch_arr.shape[0])
+            ]
             n_tok_segments = len(decoded_tokens)
-            n_emb_segments = arr.shape[0]
+            n_emb_segments = len(seg_arrays)
+            # message id of each segment, in tokenIdsDict order
+            seg_msg_ids = [m[0] for m in msgId_seq]
 
             if debug:
                 lens_tokens = [len(toks) for toks in decoded_tokens]
                 print(f"decoded_tokens: n_segments = {len(decoded_tokens)}, "
                       f"lengths (first 5): {lens_tokens[:5]}")
-                print(f"encSelectedLayers[0] segments = {n_emb_segments}")
+                print(f"embedding segments (all batches) = {n_emb_segments}")
 
             # align segments
             if n_tok_segments != n_emb_segments:
                 n_common = min(n_tok_segments, n_emb_segments)
-                if debug:
-                    print(
-                        f"*** Segment mismatch in batch {batch_idx}: "
-                        f"n_tok_segments={n_tok_segments}, "
-                        f"n_emb_segments={n_emb_segments}. "
-                        f"Keeping first {n_common} segments."
-                    )
+                print(
+                    f"Warning: segment mismatch: "
+                    f"{n_tok_segments} token segments but "
+                    f"{n_emb_segments} embedding segments. "
+                    f"Keeping the first {n_common} segments; the embeddings "
+                    f"may be incomplete."
+                )
                 decoded_tokens = decoded_tokens[:n_common]
-                arr = arr[:n_common, :, :]
+                seg_arrays = seg_arrays[:n_common]
+                seg_msg_ids = seg_msg_ids[:n_common]
             else:
                 n_common = n_tok_segments
 
             token_embeddings = []
             for i_seg in range(n_common):
                 n_tok_seg = len(decoded_tokens[i_seg])
-                seg_emb = arr[i_seg, :n_tok_seg, :].tolist()
+                seg_emb = seg_arrays[i_seg][:n_tok_seg, :].tolist()
                 token_embeddings.append(seg_emb)
 
             token_embeddings_all.extend(token_embeddings)
+            tokens_all.extend(decoded_tokens)
+            token_msg_ids_all.extend(seg_msg_ids)
         # import pdb; pdb.set_trace()
     
     msg_embeddings = [msg_embeddings[i].tolist() for i in range(len(msg_embeddings))]
@@ -1184,16 +1206,20 @@ def hgDLATKTransformerGetEmbedding(text_strings,
         # But msg_ids should be a unique list (currently msg_ids_all has repeated msg_ids whenever a message is split into multiple submessages).
         # Then group token_embeddings for indices with same message_id, same for tokens
 
-        # Group token_embeddings for indices with same message_id, same for tokens
+        # Group token_embeddings for indices with same message_id, same for
+        # tokens. token_msg_ids_all is per SEGMENT (one entry per element of
+        # token_embeddings_all/tokens_all); msg_ids_all is per MESSAGE and
+        # cannot index the segment-level lists.
         token_embeddings_all_grouped = {}
         tokens_all_grouped = {}
-        for i in range(len(msg_ids_all)):
-            if msg_ids_all[i] not in token_embeddings_all_grouped:
-                token_embeddings_all_grouped[msg_ids_all[i]] = []
-                tokens_all_grouped[msg_ids_all[i]] = []
-            
-            token_embeddings_all_grouped[msg_ids_all[i]].extend(token_embeddings_all[i])
-            tokens_all_grouped[msg_ids_all[i]].extend(tokens_all[i])
+        for i in range(len(token_msg_ids_all)):
+            mid = token_msg_ids_all[i]
+            if mid not in token_embeddings_all_grouped:
+                token_embeddings_all_grouped[mid] = []
+                tokens_all_grouped[mid] = []
+
+            token_embeddings_all_grouped[mid].extend(token_embeddings_all[i])
+            tokens_all_grouped[mid].extend(tokens_all[i])
     
         msg_ids_all_grouped = sorted(token_embeddings_all_grouped.keys())
         token_embeddings_all_grouped = [token_embeddings_all_grouped[msg_id] for msg_id in msg_ids_all_grouped]
@@ -1255,8 +1281,8 @@ def hgTokenizerGetTokens(text_strings,
 
     tokenizer = get_model(model, tokenizer_only=True, hg_gated=hg_gated, hg_token=hg_token, trust_remote_code=trust_remote_code)
 
-    if device != 'cpu':
-        tokenizer.to(device)
+    # tokenizers are device-independent (only models have .to()); calling
+    # tokenizer.to(device) raised AttributeError on any non-cpu device.
 
     max_tokens = tokenizer.max_len_sentences_pair
 

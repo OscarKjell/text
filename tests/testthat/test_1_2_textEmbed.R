@@ -253,9 +253,15 @@ test_that("textEmbed", {
   )
 
   expect_that(long_text_embedding, is_a("list"))
-  expect_equal(long_text_embedding$texts$texts$Dim1_texts[1], -0.4674887, tolerance = 0.0001)
+  # Reference values updated after fixing the long-text truncation bug:
+  # texts longer than one 510-token segment previously only had their FIRST
+  # segment embedded (old reference: -0.4674887); all segments now count.
+  expect_equal(long_text_embedding$texts$texts$Dim1_texts[1], -0.39903765, tolerance = 0.0001)
   expect_equal(long_text_embedding$texts$texts$Dim1_texts[2], -0.1597634, tolerance = 0.0001)
-  expect_equal(long_text_embedding$texts$texts$Dim1_texts[3], -0.4674887, tolerance = 0.0001)
+  expect_equal(long_text_embedding$texts$texts$Dim1_texts[3], -0.39903765, tolerance = 0.0001)
+  # the two identical long texts must agree exactly
+  expect_equal(long_text_embedding$texts$texts$Dim1_texts[1],
+               long_text_embedding$texts$texts$Dim1_texts[3])
 
 })
 
@@ -283,4 +289,52 @@ test_that("textTokenize", {
   expect_equal(tokens[[1]]$tokens[2], "hello")
 
   textModelsRemove("bert-base-uncased")
+})
+
+test_that("textEmbed: long texts keep all segments; return_tokens = FALSE; data.frame input", {
+  skip_on_cran()
+
+  # 1. Texts longer than one 510-token segment that differ only AFTER the
+  #    first segment must get different embeddings and all their tokens back
+  #    (regression test: only the first segment used to be embedded).
+  base <- paste(rep("The sun rises over the quiet valley and the birds start to sing.", 40),
+                collapse = " ")
+  tA <- paste(base, paste(rep("Later a violent storm arrived with thunder and heavy rain.", 12),
+                          collapse = " "))
+  tB <- paste(base, paste(rep("Afterwards the festival continued with music and dancing crowds.", 12),
+                          collapse = " "))
+  emb_long <- text::textEmbed(c(tA, tB),
+                              model = "bert-base-uncased",
+                              keep_token_embeddings = TRUE)
+  e <- dplyr::select(emb_long$texts$texts, dplyr::starts_with("Dim"))
+  expect_gt(max(abs(as.numeric(e[1, ]) - as.numeric(e[2, ]))), 1e-4)
+  expect_gt(nrow(emb_long$tokens$texts[[1]]), 600) # all segments, not ~512
+
+  # 2. textEmbedRawLayers(return_tokens = FALSE) runs and drops the tokens column
+  raw_nt <- text::textEmbedRawLayers(
+    texts = tibble::tibble(t = c("hello world", "what a nice day")),
+    model = "bert-base-uncased",
+    return_tokens = FALSE
+  )
+  tb <- raw_nt$context_tokens[[1]][[1]]
+  expect_false("tokens" %in% names(tb))
+  expect_true(any(grepl("^Dim", names(tb))))
+
+  # 3. A plain data.frame keeps its own columns (it used to be nested into a
+  #    single column, and every batch failed with an empty error message)
+  df <- data.frame(satis = c("i am happy", "life is good"), stringsAsFactors = FALSE)
+  emb_df <- text::textEmbed(df, model = "bert-base-uncased")
+  expect_equal(nrow(emb_df$texts$satis), 2)
+  expect_true(all(is.finite(as.matrix(
+    dplyr::select(emb_df$texts$satis, dplyr::starts_with("Dim"))
+  ))))
+
+  # 4. Word-type embeddings are only computed when requested
+  emb_nowt <- text::textEmbed(c("happy joyful life", "sad tired day"),
+                              model = "bert-base-uncased")
+  expect_equal(length(emb_nowt$word_types), 0)
+  emb_wt <- text::textEmbed(c("happy joyful life", "sad tired day"),
+                            model = "bert-base-uncased",
+                            aggregation_from_tokens_to_word_types = "mean")
+  expect_gt(nrow(emb_wt$word_types$texts), 3)
 })

@@ -417,13 +417,8 @@ sortingLayers <- function(
   }
 
   ## ---------- 2) TOKEN-LEVEL EMBEDDINGS WITH NA PADDING ----------
-
-  if (!isTRUE(return_tokens)) {
-    return(list(
-      text   = text_tbl,
-      tokens = NULL
-    ))
-  }
+  # With return_tokens = FALSE the token-level embeddings are still built;
+  # only the tokens character column is dropped at the end.
 
   # infer *total* token embedding dimensionality from first non-empty text
   total_dims_tok <- 0L
@@ -487,7 +482,7 @@ sortingLayers <- function(
         id           = all_ids[[k]],
         tokens       = NA_character_,
         token_id     = NA_integer_,
-        layer_number = layer_number[[k]], # NA_real_
+        layer_number = NA_real_
       )
 
       token_list[[k]] <- dplyr::bind_cols(meta, dim_tbl)
@@ -526,7 +521,7 @@ sortingLayers <- function(
         id           = all_ids[[k]],
         tokens       = NA_character_,
         token_id     = NA_integer_,
-        layer_number = layer_number[[k]], #NA_real_
+        layer_number = NA_real_
       )
 
       token_list[[k]] <- dplyr::bind_cols(meta, dim_tbl)
@@ -622,6 +617,10 @@ sortingLayers <- function(
 
       token_list[[k]] <- dplyr::bind_cols(meta, df)
     }
+  }
+
+  if (!isTRUE(return_tokens)) {
+    token_list <- lapply(token_list, function(tb) dplyr::select(tb, -tokens))
   }
 
   list(
@@ -797,10 +796,13 @@ layer_aggregation_helper <- function(
   aggregated_layers_saved1 <- dplyr::bind_rows(aggregated_layers_saved)
 
 
-  # Add id only if it isn't already there
+  # Add id only if it isn't already there (the decontextualize path feeds
+  # word-type tibbles that carry no id column; x$id would then be NULL and
+  # mutate(id = NULL) %>% relocate(id) errors)
   if (!"id" %in% names(aggregated_layers_saved1)) {
+    id_val <- if ("id" %in% names(x)) x$id[1] else NA_integer_
     aggregated_layers_saved1 <- aggregated_layers_saved1 %>%
-      dplyr::mutate(id = x$id[1]) %>%
+      dplyr::mutate(id = id_val) %>%
       dplyr::relocate(id, .before = 1)
   }
 
@@ -1755,7 +1757,9 @@ text_embed <- function(
         model = model,
         layers = layers,
         return_tokens = TRUE,
-        word_type_embeddings = TRUE,
+        # word-type embeddings are only computed when actually requested
+        # (or needed for decontextualize); computing them is expensive
+        word_type_embeddings = !is.null(aggregation_from_tokens_to_word_types) || decontextualize,
         decontextualize = decontextualize,
         keep_token_embeddings = T, ######
         device = device,
@@ -2275,7 +2279,16 @@ textEmbed <- function(
   }
 
   if(!tibble::is_tibble(texts)){
-    texts <- tibble::tibble(texts = texts)
+    if (is.data.frame(texts)) {
+      # keep the data frame's own columns (tibble(texts = df) would nest the
+      # whole data frame inside ONE column and no character variable is found)
+      texts <- tibble::as_tibble(texts)
+    } else {
+      texts <- tibble::tibble(texts = texts)
+    }
+  }
+  if (sum(vapply(texts, is.character, logical(1))) == 0) {
+    stop("texts must contain at least one character variable.")
   }
 
   # Split texts into batches
@@ -2319,13 +2332,20 @@ textEmbed <- function(
            hg_gated = hg_gated,
            hg_token = hg_token,
            logging_level = logging_level,
-           batch_size =as.integer(batch_size),
+           # batch_size is deliberately NOT passed on: batching happens in
+           # this function, and text_embed's ... forwards unknown arguments
+           # to textTokenize()/textEmbedLayerAggregation(), which would fail
+           # on an unused batch_size argument (decontextualize path).
            trust_remote_code = trust_remote_code,
-           , ...
+           ...
            ),
 
          error = function(e) {
-           message(sprintf("Error in batch %d: %s", i, e$message))
+           msg <- conditionMessage(e)
+           # some internal errors are raised as stop(message(...)), whose
+           # condition message is empty; point to the printed output instead
+           if (!nzchar(msg)) msg <- "(no error message; see output above)"
+           message(sprintf("Error in batch %d: %s", i, msg))
            return(NULL)
          }
        )
@@ -2342,6 +2362,10 @@ textEmbed <- function(
     estimated_time_left <- mean_time_per_batch * batches_left
     estimation_message <- paste0("Estimated embedding time left = ", estimated_time_left, " minutes")
     message(colourise(estimation_message, "black"))
+  }
+
+  if (all(vapply(batch_results, is.null, logical(1)))) {
+    stop("textEmbed(): every batch failed; see the batch error messages above.")
   }
 
   final_result <- combine_textEmbed_results(
