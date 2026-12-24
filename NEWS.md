@@ -1,4 +1,5 @@
 # text (development versions)
+- `textClean()` gains `nano = TRUE`: Nano (XNO) account addresses (`nano_...`, legacy `xrb_...`) are replaced with `<NANO_ADDRESS>`, like Bitcoin addresses with `bitcoin = TRUE`. Before, such an address was left in the cleaned text.
 
 <!-- README.md is generated from README.Rmd. Please edit that file -->
 # text 1.9.3
