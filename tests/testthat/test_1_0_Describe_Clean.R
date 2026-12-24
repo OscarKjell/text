@@ -47,4 +47,22 @@ test_that("Testing textEmbed as well as train", {
 
 })
 
+test_that("textClean replaces Nano (XNO) addresses", {
+  skip_on_cran()
+
+  textrpp_initialize()
+
+  nano_address <- "nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3"
+  xrb_address <- "xrb_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3"
+  text <- paste("Send the refund to", nano_address, "or", xrb_address, "please.")
+
+  text_cleaned <- textClean(text)
+  testthat::expect_equal(
+    text_cleaned,
+    "Send the refund to <NANO_ADDRESS> or <NANO_ADDRESS> please."
+  )
+
+  # nano = FALSE keeps the address
+  testthat::expect_true(grepl(nano_address, textClean(text, nano = FALSE), fixed = TRUE))
+})
 
