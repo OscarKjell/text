@@ -11,6 +11,8 @@ textEmbedRawLayers(
   model = "bert-base-uncased",
   layers = -2,
   return_tokens = TRUE,
+  segmentation = c("windows", "sentence_pairs", "sentences"),
+  batch_size_segments = 1L,
   word_type_embeddings = FALSE,
   decontextualize = FALSE,
   keep_token_embeddings = TRUE,
@@ -50,6 +52,18 @@ or all by setting this parameter to "all". Layer 0 is the decontextualized input
 
 \item{return_tokens}{(boolean) If TRUE, provide the tokens used in the specified transformer
 model. (default = TRUE)}
+
+\item{segmentation}{(character) How texts longer than the model's maximum sequence length are
+cut into segments before they are sent to the transformer model:
+"windows" (default) cuts the text into consecutive windows of up to about 510 tokens, across
+sentence boundaries; "sentence_pairs" uses DLATK's method, where each segment holds two
+consecutive sentences (each sentence is thus seen twice, once with the previous and once with
+the following sentence as context); "sentences" encodes each sentence on its own.}
+
+\item{batch_size_segments}{(numeric) Number of text segments sent to the transformer model at
+a time (passed to the Python batch_size). The default 1 reproduces earlier versions; around 32
+is a good value on a GPU. Note that this is not the same as textEmbed()'s batch_size, which is
+the number of texts processed per R batch.}
 
 \item{word_type_embeddings}{(boolean) Wether to provide embeddings for each word/token type.
 (default = FALSE)}

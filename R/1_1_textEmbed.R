@@ -593,9 +593,12 @@ sortingLayers <- function(
             )
           }
 
-          idx_start <- (li - 1L) * dims_per_layer + 1L
-          idx_end   <- li * dims_per_layer
-          mat[row_idx, ] <- vec_num[idx_start:idx_end]
+          # vec_num comes from a (hidden_dim x n_layers) nested list per token,
+          # which unlist() flattens layer-fastest: h1_l1, h1_l2, h2_l1, h2_l2, ...
+          # Layer li therefore sits at every n_layers-th position (offset li).
+          # (Slicing contiguous blocks, as done before, mixed dimensions from
+          # all layers into each "layer" and mislabeled layer_number.)
+          mat[row_idx, ] <- vec_num[seq.int(li, by = n_layers, length.out = dims_per_layer)]
 
           tokens_rep[row_idx]       <- tok_chars[tok_i]
           token_id_rep[row_idx]     <- tok_i
@@ -953,6 +956,16 @@ textTokenize <- function(texts,
 #'  be aggregated in the textEmbedLayerAggregation function.
 #' @param return_tokens (boolean) If TRUE, provide the tokens used in the specified transformer
 #' model. (default = TRUE)
+#' @param segmentation (character) How texts longer than the model's maximum sequence length are
+#' cut into segments before they are sent to the transformer model:
+#' "windows" (default) cuts the text into consecutive windows of up to about 510 tokens, across
+#' sentence boundaries; "sentence_pairs" uses DLATK's method, where each segment holds two
+#' consecutive sentences (each sentence is thus seen twice, once with the previous and once with
+#' the following sentence as context); "sentences" encodes each sentence on its own.
+#' @param batch_size_segments (numeric) Number of text segments sent to the transformer model at
+#' a time (passed to the Python batch_size). The default 1 reproduces earlier versions; around 32
+#' is a good value on a GPU. Note that this is not the same as textEmbed()'s batch_size, which is
+#' the number of texts processed per R batch.
 #' @param word_type_embeddings (boolean) Wether to provide embeddings for each word/token type.
 #' (default = FALSE)
 #' @param decontextualize (boolean) Wether to dectonextualise embeddings (i.e., embedding one word
@@ -1004,6 +1017,8 @@ textEmbedRawLayers <- function(
     model = 'bert-base-uncased',
     layers = -2,
     return_tokens = TRUE,
+    segmentation = c("windows", "sentence_pairs", "sentences"),
+    batch_size_segments = 1L,
     word_type_embeddings = FALSE,
     decontextualize = FALSE,
     keep_token_embeddings = TRUE,
@@ -1017,6 +1032,11 @@ textEmbedRawLayers <- function(
     trust_remote_code = FALSE,
     logging_level = "error",
     sort = TRUE) {
+
+  segmentation <- match.arg(segmentation)
+  if (!is.numeric(batch_size_segments) || length(batch_size_segments) != 1 || batch_size_segments < 1) {
+    stop("batch_size_segments must be a single number >= 1.")
+  }
 
   # Message
   # Setting device depending on OS
@@ -1107,9 +1127,10 @@ textEmbedRawLayers <- function(
           hg_token = reticulate::r_to_py(hg_token),
           trust_remote_code = trust_remote_code,
           logging_level = logging_level,
-          batch_size = 1L,
+          batch_size = as.integer(batch_size_segments),
           aggregations = list('mean'),
-          aggregate_tokens_to_message = NULL
+          aggregate_tokens_to_message = NULL,
+          segmentation = segmentation
         )
 
 
@@ -1462,23 +1483,18 @@ textEmbedLayerAggregation <- function(
           %in% tokens_deselect, ]
       })
 
-      # If any of the tokens that was removed was "[CLS]", subtract one on token_id so it starts with
-      # 1 and works with the layer_aggregation_helper
-      if (length(tokens_deselect) == 1 && tokens_deselect == "[CLS]") {
-        # Subtract
+      # If "[CLS]" was removed, re-rank token_id so it starts at 1 and is
+      # consecutive (required by layer_aggregation_helper). Earlier versions
+      # subtracted 1, which assumes one [CLS] per text; with window or
+      # sentence-pair segments there is one [CLS] per segment, so only the
+      # first segment was corrected. Dense re-ranking handles both cases
+      # (and is identical to subtracting 1 when there is a single [CLS]).
+      if (any(tokens_deselect %in% "[CLS]")) {
         selected_layers <- purrr::map(selected_layers, function(x) {
-          x[, grep("^token_id", names(x))][[1]] <- x[, grep("^token_id", names(x))][[1]] - 1
+          token_id_col <- grep("^token_id", names(x))[1]
+          x[[token_id_col]] <- match(x[[token_id_col]], sort(unique(x[[token_id_col]])))
           x
         })
-      } else if (length(tokens_deselect) > 1) {
-        if (table(tokens_deselect %in% "[CLS]")[[2]] > 0) {
-          # Subtract
-          selected_layers <- purrr::map(selected_layers, function(x) {
-            # select variable starting with "token_id" and substract 1
-            x[, grep("^token_id", names(x))][[1]] <- x[, grep("^token_id", names(x))][[1]] - 1
-            x
-          })
-        }
       }
     }
 
@@ -1565,6 +1581,103 @@ find_layer_number <- function(
   }
 
   return(layers)
+}
+
+
+#' Get text-level embeddings directly from Python
+#'
+#' Used for aggregation_style = "sentences" (DLATK-style sentence weighting) and
+#' for the fast token-mean path (aggregation_style = "tokens" when no token
+#' embeddings are requested). The token -> text aggregation is computed in numpy,
+#' so token embeddings are never transferred to R.
+#' @return A list (named by var_name) with one tibble of Dim1...DimN columns,
+#' one row per text (NA rows for NA/empty texts).
+#' @noRd
+text_embed_text_vectors <- function(
+    texts_v,
+    var_name,
+    model,
+    layers, # already resolved to positive layer numbers
+    segmentation,
+    aggregation_style,
+    aggregation_from_layers_to_tokens,
+    aggregation_from_tokens_to_texts,
+    batch_size_segments,
+    device,
+    tokenizer_parallelism,
+    model_max_length,
+    hg_gated,
+    hg_token,
+    trust_remote_code,
+    logging_level) {
+
+  # source_python() binds the python functions in the calling frame, so each
+  # function that calls them needs to source the file itself
+  reticulate::source_python(system.file("python",
+                                        "huggingface_Interface3.py",
+                                        package = "text",
+                                        mustWork = TRUE
+  ))
+
+  texts_py <- as.character(texts_v)
+  texts_py[is.na(texts_py)] <- ""
+  n_texts <- length(texts_py)
+
+  emb <- hgDLATKTransformerGetEmbedding(
+    text_strings = reticulate::r_to_py(texts_py),
+    text_ids = as.list(seq_len(n_texts)),
+    group_ids = as.list(seq_len(n_texts)),
+    model = model,
+    layers = reticulate::r_to_py(as.integer(layers)),
+    return_tokens = FALSE,
+    device = reticulate::r_to_py(device),
+    tokenizer_parallelism = tokenizer_parallelism,
+    model_max_length = model_max_length,
+    hg_gated = reticulate::r_to_py(hg_gated),
+    hg_token = reticulate::r_to_py(hg_token),
+    trust_remote_code = trust_remote_code,
+    logging_level = logging_level,
+    batch_size = as.integer(batch_size_segments),
+    aggregations = list("mean"),
+    aggregate_tokens_to_message = NULL,
+    segmentation = segmentation,
+    aggregation_style = aggregation_style,
+    layer_aggregation = aggregation_from_layers_to_tokens,
+    aggregate_tokens_to_texts = aggregation_from_tokens_to_texts
+  )
+
+  emb <- as.matrix(emb)
+  if (nrow(emb) != n_texts) {
+    stop("text_embed_text_vectors(): the Python function returned ", nrow(emb),
+         " rows for ", n_texts, " texts.")
+  }
+  emb[is.nan(emb)] <- NA_real_
+  colnames(emb) <- paste0("Dim", seq_len(ncol(emb)))
+  # id column first, matching the structure of the standard path
+  emb_tibble <- dplyr::bind_cols(
+    tibble::tibble(id = seq_len(n_texts)),
+    tibble::as_tibble(emb)
+  )
+
+  layers_string <- paste(as.character(layers), sep = " ", collapse = " ")
+  comment(emb_tibble) <- paste0(
+    "Information about the embeddings. textEmbedRawLayers: ",
+    "model: ", model, " ; ",
+    "layers: ", layers_string, " ; ",
+    "word_type_embeddings: FALSE ; ",
+    "max_token_to_sentence: 4 ; ",
+    "text_version: ", packageVersion("text"), ". ",
+    "textEmbedLayerAggregation: layers = ", layers_string,
+    " aggregation_from_layers_to_tokens = ", aggregation_from_layers_to_tokens,
+    " aggregation_from_tokens_to_texts = ", aggregation_from_tokens_to_texts,
+    " tokens_select =  tokens_deselect =  ; ",
+    "segmentation = ", segmentation,
+    " ; aggregation_style = ", aggregation_style
+  )
+
+  out <- list(emb_tibble)
+  names(out) <- var_name
+  out
 }
 
 
@@ -1671,6 +1784,9 @@ text_embed <- function(
     aggregation_from_tokens_to_texts,
     aggregation_from_tokens_to_word_types,
     keep_token_embeddings = T,
+    segmentation = "windows",
+    aggregation_style = "tokens",
+    batch_size_segments = 1L,
     remove_non_ascii = TRUE,
     tokens_select = NULL,
     tokens_deselect = NULL,
@@ -1739,6 +1855,33 @@ text_embed <- function(
   }
 
 
+  #### Which embedding path is used for the text embeddings? ####
+  # - "sentences": DLATK-style; tokens are aggregated within each sentence
+  #   first, and every sentence is weighted equally in the text embedding.
+  #   Text vectors come directly from Python; no token tibbles are built.
+  # - fast token path: regular token weighting, but when no token embeddings
+  #   are requested the layer aggregation and token mean are computed in
+  #   numpy instead of aggregating token tibbles in R (much faster for long
+  #   texts, numerically identical).
+  use_sentence_path <- aggregation_style == "sentences"
+  use_fast_token_path <- !use_sentence_path &&
+    identical(aggregation_from_tokens_to_texts, "mean") &&
+    !is.null(aggregation_from_layers_to_tokens) &&
+    aggregation_from_layers_to_tokens %in% c("concatenate", "mean", "min", "max") &&
+    !keep_token_embeddings &&
+    is.null(aggregation_from_tokens_to_word_types) &&
+    !decontextualize &&
+    is.null(tokens_select) &&
+    is.null(tokens_deselect)
+
+  # Raw token layers are only needed for the standard path, word types or
+  # decontextualized embeddings.
+  need_raw_token_layers <- decontextualize ||
+    !is.null(aggregation_from_tokens_to_word_types) ||
+    (!use_sentence_path && !use_fast_token_path &&
+       (!is.null(aggregation_from_layers_to_tokens) ||
+          !is.null(aggregation_from_tokens_to_texts)))
+
   #### Get Layers & Aggregate layers ####
   outcome_list <- list()
   # text_i = 1
@@ -1746,9 +1889,7 @@ text_embed <- function(
     texts <- data_character_variables[text_i]
 
     # Get hidden states/layers for output 1 and/or output 2 or decontextualized;
-    if (!is.null(aggregation_from_layers_to_tokens) ||
-        !is.null(aggregation_from_tokens_to_texts) ||
-        decontextualize) {
+    if (need_raw_token_layers) {
 
       all_wanted_layers <- textEmbedRawLayers(
         texts = texts,
@@ -1757,6 +1898,8 @@ text_embed <- function(
         model = model,
         layers = layers,
         return_tokens = TRUE,
+        segmentation = segmentation,
+        batch_size_segments = batch_size_segments,
         # word-type embeddings are only computed when actually requested
         # (or needed for decontextualize); computing them is expensive
         word_type_embeddings = !is.null(aggregation_from_tokens_to_word_types) || decontextualize,
@@ -1777,7 +1920,15 @@ text_embed <- function(
     #
     if (!decontextualize) {
       # 1. Get token-level embeddings with aggregated levels
-      if (!is.null(aggregation_from_layers_to_tokens) && keep_token_embeddings) {
+      if (use_sentence_path && keep_token_embeddings) {
+        message(colourise(
+          paste0("Note: token embeddings are not returned when aggregation_style = 'sentences' ",
+                 "(the token -> sentence -> text aggregation is computed in Python). ",
+                 "Set aggregation_style = 'tokens' if you need token embeddings.\n"),
+          "brown"))
+      }
+      if (!use_sentence_path &&
+          !is.null(aggregation_from_layers_to_tokens) && keep_token_embeddings) {
         token_embeddings <- textEmbedLayerAggregation(
           word_embeddings_layers = all_wanted_layers$context_tokens,
           layers = layers,
@@ -1792,16 +1943,38 @@ text_embed <- function(
 
       #  2. Get aggregated token layers; aggregation_from_tokens_to_texts = "mean"
       if (!is.null(aggregation_from_tokens_to_texts)) {
-        aggregated_token_embeddings <- textEmbedLayerAggregation(
-          word_embeddings_layers = all_wanted_layers$context_tokens,
-          layers = layers,
-          aggregation_from_layers_to_tokens = aggregation_from_layers_to_tokens,
-          aggregation_from_tokens_to_texts = aggregation_from_tokens_to_texts,
-          return_tokens = FALSE, # need to be FALSE
-          tokens_select = tokens_select,
-          tokens_deselect = tokens_deselect
-        )
-        output$texts <- aggregated_token_embeddings
+        if (use_sentence_path || use_fast_token_path) {
+          # Text vectors come directly from Python (see text_embed_text_vectors)
+          output$texts <- text_embed_text_vectors(
+            texts_v = texts[[1]],
+            var_name = names(texts)[[1]],
+            model = model,
+            layers = layers,
+            segmentation = segmentation,
+            aggregation_style = aggregation_style,
+            aggregation_from_layers_to_tokens = aggregation_from_layers_to_tokens,
+            aggregation_from_tokens_to_texts = aggregation_from_tokens_to_texts,
+            batch_size_segments = batch_size_segments,
+            device = device,
+            tokenizer_parallelism = tokenizer_parallelism,
+            model_max_length = model_max_length,
+            hg_gated = hg_gated,
+            hg_token = hg_token,
+            trust_remote_code = trust_remote_code,
+            logging_level = logging_level
+          )
+        } else {
+          aggregated_token_embeddings <- textEmbedLayerAggregation(
+            word_embeddings_layers = all_wanted_layers$context_tokens,
+            layers = layers,
+            aggregation_from_layers_to_tokens = aggregation_from_layers_to_tokens,
+            aggregation_from_tokens_to_texts = aggregation_from_tokens_to_texts,
+            return_tokens = FALSE, # need to be FALSE
+            tokens_select = tokens_select,
+            tokens_deselect = tokens_deselect
+          )
+          output$texts <- aggregated_token_embeddings
+        }
       }
     }
 
@@ -2180,7 +2353,25 @@ combine_textEmbed_results <- function(
 #'  is preserved). (default = NULL).
 #' @param keep_token_embeddings (boolean) Whether to also keep token embeddings when using texts or word
 #' types aggregation.
+#' @param segmentation (character) How texts longer than the model's maximum sequence length are cut
+#' into segments before they are sent to the transformer model: "windows" (default) cuts the text into
+#' consecutive windows of up to about 510 tokens, across sentence boundaries; "sentence_pairs" uses
+#' DLATK's method, where each segment holds two consecutive sentences (so every sentence is seen both
+#' with the previous and with the following sentence as context); "sentences" encodes each sentence
+#' on its own.
+#' @param aggregation_style (character) How token embeddings are weighted in the text embedding:
+#' "tokens" (default) takes one aggregate (e.g., mean) over all tokens, so long sentences influence the
+#' text embedding more; "sentences" aggregates the tokens within each sentence first and then weights
+#' every sentence equally (as DLATK does). "sentences" requires sentence-based segments
+#' (segmentation = "sentence_pairs" or "sentences"), is computed in Python (so it is fast for long
+#' texts), and does not return token embeddings.
+#' @param embedding_style (character) Preset that sets segmentation and aggregation_style (and overrides
+#' them if also set): "dlatk" gives DLATK-style embeddings (segmentation = "sentence_pairs",
+#' aggregation_style = "sentences"). (default = NULL)
 #' @param batch_size Number of rows in each batch
+#' @param batch_size_segments Number of text segments sent to the transformer model at a time. The
+#' default 1 reproduces earlier versions; around 32 is a good value on a GPU. Note that this is not
+#' the same as batch_size, which is the number of texts processed per R batch.
 #' @param remove_non_ascii (bolean) TRUE warns and removes non-ascii (using textFindNonASCII()).
 #' @param tokens_select Option to select word embeddings linked to specific tokens
 #' such as [CLS] and [SEP] for the context embeddings.
@@ -2250,7 +2441,11 @@ textEmbed <- function(
     aggregation_from_tokens_to_texts = "mean",
     aggregation_from_tokens_to_word_types = NULL,
     keep_token_embeddings = TRUE,
+    segmentation = c("windows", "sentence_pairs", "sentences"),
+    aggregation_style = c("tokens", "sentences"),
+    embedding_style = NULL,
     batch_size = 100,
+    batch_size_segments = 1L,
     remove_non_ascii = TRUE,
     tokens_select = NULL,
     tokens_deselect = NULL,
@@ -2267,6 +2462,38 @@ textEmbed <- function(
     ...) {
 
   T1 <- Sys.time()
+
+  #### Segmentation / aggregation style ####
+  segmentation_set_by_user <- !missing(segmentation)
+  aggregation_style_set_by_user <- !missing(aggregation_style)
+  segmentation <- match.arg(segmentation)
+  aggregation_style <- match.arg(aggregation_style)
+
+  if (!is.null(embedding_style)) {
+    embedding_style <- match.arg(embedding_style, c("dlatk"))
+    if (segmentation_set_by_user || aggregation_style_set_by_user) {
+      message(colourise(
+        paste0("embedding_style = 'dlatk' overrides segmentation and aggregation_style: ",
+               "setting segmentation = 'sentence_pairs' and aggregation_style = 'sentences'.\n"),
+        "brown"))
+    }
+    segmentation <- "sentence_pairs"
+    aggregation_style <- "sentences"
+  }
+
+  if (segmentation == "windows" && aggregation_style == "sentences") {
+    stop("aggregation_style = 'sentences' weights every sentence equally, which requires ",
+         "sentence-based segments. Use segmentation = 'sentence_pairs' (DLATK's method) or ",
+         "segmentation = 'sentences'; segmentation = 'windows' cuts across sentence boundaries.")
+  }
+  if (aggregation_style == "sentences" && decontextualize) {
+    stop("aggregation_style = 'sentences' cannot be combined with decontextualize = TRUE.")
+  }
+  if (!is.numeric(batch_size_segments) || length(batch_size_segments) != 1 || batch_size_segments < 1) {
+    stop("batch_size_segments must be a single number >= 1. Note that it is not the same as ",
+         "batch_size (texts per R batch): batch_size_segments is the number of text segments ",
+         "sent to the transformer model at a time.")
+  }
 
   # Setting device depending on OS
   if(is.null(device)){
@@ -2321,6 +2548,9 @@ textEmbed <- function(
            aggregation_from_tokens_to_texts = aggregation_from_tokens_to_texts,
            aggregation_from_tokens_to_word_types = aggregation_from_tokens_to_word_types,
            keep_token_embeddings = keep_token_embeddings,
+           segmentation = segmentation,
+           aggregation_style = aggregation_style,
+           batch_size_segments = batch_size_segments,
            remove_non_ascii = remove_non_ascii,
            tokens_select = tokens_select,
            tokens_deselect = tokens_deselect,

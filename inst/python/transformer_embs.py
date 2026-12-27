@@ -338,13 +338,49 @@ class transformer_embeddings:
         """
         groups_to_process = self.groups[self.groups_processed:]
 
-    def prepare_messages(self, groupedMessageRows, sent_tok_onthefly=False, noContext=False):
+    def prepare_messages(self, groupedMessageRows, sent_tok_onthefly=False, noContext=False, segmentation="windows"):
+        """Turn grouped message rows into model-ready segments.
+
+        segmentation:
+          - "windows":        consecutive windows of 2*maxSeqLen tokens, cut across
+                              sentence boundaries (regular_context_preparation;
+                              note that sent_tok_onthefly is ignored here).
+          - "sentence_pairs": DLATK's method; nltk sentence tokenization, each
+                              segment is [CLS] sentence_i [SEP] sentence_i+1 [SEP]
+                              (context_preparation).
+          - "sentences":      each sentence becomes its own message row, so every
+                              segment is one single sentence and no pairs are formed.
+        """
+        # ids reused across calls (e.g., 0, 1, 2, ... for every call) would
+        # otherwise be silently skipped by the *_preparation functions
+        self.textToTokensInterface.msgIdSeen = set()
 
         if noContext:
-            tokenIdstokensDict, (cfId_seq, msgId_seq) = self.textToTokensInterface.no_context_preparation(groupedMessageRows, sent_tok_onthefly)
-        else:
+            tokenIdsDict, (cfId_seq, msgId_seq) = self.textToTokensInterface.no_context_preparation(groupedMessageRows, sent_tok_onthefly)
+        elif segmentation == "windows":
             tokenIdsDict, (cfId_seq, msgId_seq) = self.textToTokensInterface.regular_context_preparation(groupedMessageRows)
-            
+        elif segmentation == "sentence_pairs":
+            tokenIdsDict, (cfId_seq, msgId_seq) = self.textToTokensInterface.context_preparation(groupedMessageRows, True)
+        elif segmentation == "sentences":
+            # Split each message into sentences and make every sentence its own
+            # message row, so context_preparation forms no pairs.
+            expanded = []
+            for cfRows in groupedMessageRows:
+                cfId = cfRows[0]
+                newRows = []
+                for messageRow in cfRows[1]:
+                    mid, msg = messageRow[0], messageRow[1]
+                    if msg is None or len(str(msg).strip()) == 0:
+                        continue
+                    parses = self.textToTokensInterface.sentTokenizer([[mid, msg]])
+                    sents = parses[0][1] if parses else []
+                    for j, s in enumerate(sents):
+                        newRows.append(["%s__sent%d" % (str(mid), j), s])
+                expanded.append([cfId, newRows])
+            tokenIdsDict, (cfId_seq, msgId_seq) = self.textToTokensInterface.context_preparation(expanded, True)
+        else:
+            raise ValueError("segmentation must be 'windows', 'sentence_pairs' or 'sentences'; got %r" % (segmentation,))
+
         #print ("Len cfs/msgs: ", len(cfId_seq), len(msgId_seq))
         #print ("Num unique cfs/message Ids: ", np.unique(cfId_seq), len(set(map(lambda x: x[0], msgId_seq))))
         return tokenIdsDict, (cfId_seq, msgId_seq)

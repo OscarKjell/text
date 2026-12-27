@@ -753,7 +753,11 @@ def hgDLATKTransformerGetEmbedding(text_strings,
                                     batch_size = 1,
                                     aggregations= ['mean'],
                                     aggregate_tokens_to_message = None,
-                                    return_tokens = True, 
+                                    return_tokens = True,
+                                    segmentation = 'windows',
+                                    aggregation_style = 'tokens',
+                                    layer_aggregation = 'concatenate',
+                                    aggregate_tokens_to_texts = 'mean',
                                     debug = False
                                    ):
     """
@@ -801,6 +805,29 @@ def hgDLATKTransformerGetEmbedding(text_strings,
         - list of str: passed to DLATK as wordAggregations.
     return_tokens : bool
         If True, return token embeddings and tokens along with cf embeddings.
+    segmentation : str
+        How texts are cut into model inputs:
+        - 'windows' (default): consecutive windows of 2*maxSeqLen tokens cut
+          across sentence boundaries.
+        - 'sentence_pairs': DLATK's method; each segment is
+          [CLS] sentence_i [SEP] sentence_i+1 [SEP].
+        - 'sentences': each sentence is encoded on its own (no pairs).
+    aggregation_style : str
+        - 'tokens' (default): behave as before (token embeddings, and any
+          aggregation weights every token equally).
+        - 'sentences': DLATK-style; aggregate tokens within each sentence
+          first, then weight every sentence equally. Returns one vector per
+          text as a (n_texts x dims) numpy array, with NaN rows for texts
+          that produced no segments (empty/NA). Not valid with
+          segmentation = 'windows'.
+    layer_aggregation : str
+        How to combine the requested layers before/within aggregation for the
+        matrix-returning modes: 'concatenate' (default; layer blocks side by
+        side, dimensions of the first requested layer first) or a numpy
+        aggregation name such as 'mean', 'min', 'max'.
+    aggregate_tokens_to_texts : str
+        Token -> text aggregation ('mean', 'min' or 'max') for the fast path
+        (aggregation_style='tokens' with return_tokens=False). Default 'mean'.
     debug : bool
         If True, print detailed debug info.
 
@@ -899,6 +926,16 @@ def hgDLATKTransformerGetEmbedding(text_strings,
         print(f"aggregate_tokens_to_message = {aggregate_tokens_to_message}")
         print("------------------------------------------")
 
+    if segmentation not in ('windows', 'sentence_pairs', 'sentences'):
+        raise ValueError("segmentation must be 'windows', 'sentence_pairs' or 'sentences'; got %r" % (segmentation,))
+    if aggregation_style not in ('tokens', 'sentences'):
+        raise ValueError("aggregation_style must be 'tokens' or 'sentences'; got %r" % (aggregation_style,))
+    if aggregation_style == 'sentences' and segmentation == 'windows':
+        raise ValueError(
+            "aggregation_style = 'sentences' requires sentence-based segments; "
+            "use segmentation = 'sentence_pairs' or 'sentences'."
+        )
+
     # -------------------------------------------------------------------------
     # Create embedding generator
     # -------------------------------------------------------------------------
@@ -907,7 +944,7 @@ def hgDLATKTransformerGetEmbedding(text_strings,
         tokenizerObj=tokenizer,
         layersToKeep=layers,
         aggregations=aggregations,           # message -> group
-        layerAggregations=['concatenate'],
+        layerAggregations=[layer_aggregation],
         wordAggregations=word_aggregations,  # token -> message
         maxTokensPerSeg=255,
         batchSize=batch_size,
@@ -916,6 +953,145 @@ def hgDLATKTransformerGetEmbedding(text_strings,
 
     from tqdm import tqdm
     import numpy as np
+
+    def flatten_dims(vec):
+        """(hidden, n_out) -> 1-D with the first layer's dimensions first."""
+        return np.ravel(vec, order='F')
+
+    def rows_to_matrix(rows):
+        """List of 1-D arrays / None -> (n_rows x dims) matrix with NaN rows."""
+        dim = next((len(r) for r in rows if r is not None), 0)
+        out = np.full((len(rows), dim), np.nan)
+        for i_row, r in enumerate(rows):
+            if r is not None:
+                out[i_row, :] = r
+        return out
+
+    # =========================================================================
+    # PATH C: SENTENCE-WEIGHTED TEXT EMBEDDINGS (DLATK style)
+    # aggregation_style == 'sentences'
+    # Tokens are aggregated (mean) within each sentence first; every sentence
+    # then counts equally in the text embedding, instead of every token.
+    # Returns one row per input text, in input order; NaN rows for texts
+    # without segments (empty/NA).
+    # =========================================================================
+    if aggregation_style == 'sentences':
+        if debug:
+            print(">>> SENTENCE-AGGREGATION MODE (segmentation = %s)" % segmentation)
+
+        rows = []
+        for idx, (cfId, msgId, msg) in enumerate(zip(group_ids, text_ids, text_strings)):
+            if msg is None or len(str(msg).strip()) == 0:
+                rows.append(None)
+                continue
+
+            groupedMessageRows = [[cfId, [[msgId, msg]]]]
+            tokenIdsDict, (cfId_seq, msgId_seq) = embedding_generator.prepare_messages(
+                groupedMessageRows,
+                sent_tok_onthefly=True,
+                noContext=False,
+                segmentation=segmentation
+            )
+            if len(tokenIdsDict["input_ids"]) == 0:
+                rows.append(None)
+                continue
+
+            encSelectedLayers = embedding_generator.generate_transformer_embeddings(tokenIdsDict)
+            if not encSelectedLayers:
+                rows.append(None)
+                continue
+
+            # DLATK aggregation: average a sentence's two views (from its two
+            # pairs), mean over tokens within each sentence -> msg_reps holds
+            # arrays shaped (n_sentence_units, hidden, n_layer_outputs).
+            msg_reps, msgIds_new, cfIds_new = embedding_generator.message_aggregate(
+                encSelectedLayers, msgId_seq, cfId_seq
+            )
+            all_units = np.concatenate(msg_reps, axis=0)
+            text_vec = np.mean(all_units, axis=0)  # every sentence equally weighted
+            rows.append(flatten_dims(text_vec))
+
+            if debug:
+                print("text %d (msgId=%s): %d sentence units, dim %d"
+                      % (idx, msgId, all_units.shape[0], rows[-1].shape[0]))
+
+        return rows_to_matrix(rows)
+
+    # =========================================================================
+    # PATH A2: FAST TOKEN-MEAN TEXT EMBEDDINGS
+    # aggregation_style == 'tokens', tokens not requested, no token->message
+    # aggregation. The layer aggregation and the token->text aggregation are
+    # computed here in numpy instead of returning every token vector to R.
+    # Returns one row per input text, in input order; NaN rows for texts
+    # without segments (empty/NA).
+    # =========================================================================
+    if (aggregate_tokens_to_message is None) and (not return_tokens):
+        if debug:
+            print(">>> FAST TOKEN-%s MODE (segmentation = %s)"
+                  % (aggregate_tokens_to_texts, segmentation))
+        if aggregate_tokens_to_texts not in ('mean', 'min', 'max'):
+            raise ValueError("aggregate_tokens_to_texts must be 'mean', 'min' or 'max'; got %r"
+                             % (aggregate_tokens_to_texts,))
+
+        rows = []
+        for idx, (cfId, msgId, msg) in enumerate(zip(group_ids, text_ids, text_strings)):
+            if msg is None or len(str(msg).strip()) == 0:
+                rows.append(None)
+                continue
+
+            groupedMessageRows = [[cfId, [[msgId, msg]]]]
+            tokenIdsDict, (cfId_seq, msgId_seq) = embedding_generator.prepare_messages(
+                groupedMessageRows,
+                sent_tok_onthefly=True,
+                noContext=False,
+                segmentation=segmentation
+            )
+            n_tok_segments = len(tokenIdsDict["input_ids"])
+            if n_tok_segments == 0:
+                rows.append(None)
+                continue
+
+            encSelectedLayers = embedding_generator.generate_transformer_embeddings(tokenIdsDict)
+            if not encSelectedLayers:
+                rows.append(None)
+                continue
+
+            seg_arrays = [
+                batch_arr[j]
+                for batch_arr in encSelectedLayers
+                for j in range(batch_arr.shape[0])
+            ]
+            n_emb_segments = len(seg_arrays)
+            if n_tok_segments != n_emb_segments:
+                n_common = min(n_tok_segments, n_emb_segments)
+                print(
+                    f"Warning: segment mismatch for msgId={msgId}: "
+                    f"{n_tok_segments} token segments but "
+                    f"{n_emb_segments} embedding segments. "
+                    f"Keeping the first {n_common} segments; the embeddings "
+                    f"for this text may be incomplete."
+                )
+            else:
+                n_common = n_tok_segments
+
+            # all true tokens of all segments: (n_tokens_total, hidden, n_layers)
+            token_mat = np.concatenate(
+                [seg_arrays[i_seg][:len(tokenIdsDict["input_ids"][i_seg]), :]
+                 for i_seg in range(n_common)],
+                axis=0
+            )
+
+            # layer aggregation per token (same order as R: layers first, tokens after)
+            if layer_aggregation == 'concatenate':
+                lagg = token_mat
+            else:
+                lagg = eval("np." + layer_aggregation + "(token_mat, axis=-1)")
+                lagg = lagg.reshape(lagg.shape[0], lagg.shape[1], 1)
+
+            text_vec = eval("np." + aggregate_tokens_to_texts + "(lagg, axis=0)")
+            rows.append(flatten_dims(text_vec))
+
+        return rows_to_matrix(rows)
 
     # =========================================================================
     # PATH A: TOKEN-ONLY MODE (your main use case)
@@ -943,7 +1119,8 @@ def hgDLATKTransformerGetEmbedding(text_strings,
             tokenIdsDict, (cfId_seq, msgId_seq) = embedding_generator.prepare_messages(
                 groupedMessageRows,
                 sent_tok_onthefly=True,
-                noContext=False
+                noContext=False,
+                segmentation=segmentation
             )
 
             n_tok_segments = len(tokenIdsDict["input_ids"])
@@ -1118,7 +1295,7 @@ def hgDLATKTransformerGetEmbedding(text_strings,
                 groupedMessageRows[cfId].append([msgId, msg])
         groupedMessageRows = [[cfId, groupedMessageRows[cfId]] for cfId in cfId_msgId_map]
 
-        tokenIdsDict, (cfId_seq, msgId_seq) = embedding_generator.prepare_messages(groupedMessageRows, sent_tok_onthefly=True, noContext=False)
+        tokenIdsDict, (cfId_seq, msgId_seq) = embedding_generator.prepare_messages(groupedMessageRows, sent_tok_onthefly=True, noContext=False, segmentation=segmentation)
         if len(tokenIdsDict["input_ids"]) == 0:
             continue
 

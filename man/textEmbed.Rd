@@ -15,7 +15,11 @@ textEmbed(
   aggregation_from_tokens_to_texts = "mean",
   aggregation_from_tokens_to_word_types = NULL,
   keep_token_embeddings = TRUE,
+  segmentation = c("windows", "sentence_pairs", "sentences"),
+  aggregation_style = c("tokens", "sentences"),
+  embedding_style = NULL,
   batch_size = 100,
+  batch_size_segments = 1L,
   remove_non_ascii = TRUE,
   tokens_select = NULL,
   tokens_deselect = NULL,
@@ -73,7 +77,29 @@ is preserved). (default = NULL).}
 \item{keep_token_embeddings}{(boolean) Whether to also keep token embeddings when using texts or word
 types aggregation.}
 
+\item{segmentation}{(character) How texts longer than the model's maximum sequence length are cut
+into segments before they are sent to the transformer model: "windows" (default) cuts the text into
+consecutive windows of up to about 510 tokens, across sentence boundaries; "sentence_pairs" uses
+DLATK's method, where each segment holds two consecutive sentences (so every sentence is seen both
+with the previous and with the following sentence as context); "sentences" encodes each sentence
+on its own.}
+
+\item{aggregation_style}{(character) How token embeddings are weighted in the text embedding:
+"tokens" (default) takes one aggregate (e.g., mean) over all tokens, so long sentences influence the
+text embedding more; "sentences" aggregates the tokens within each sentence first and then weights
+every sentence equally (as DLATK does). "sentences" requires sentence-based segments
+(segmentation = "sentence_pairs" or "sentences"), is computed in Python (so it is fast for long
+texts), and does not return token embeddings.}
+
+\item{embedding_style}{(character) Preset that sets segmentation and aggregation_style (and overrides
+them if also set): "dlatk" gives DLATK-style embeddings (segmentation = "sentence_pairs",
+aggregation_style = "sentences"). (default = NULL)}
+
 \item{batch_size}{Number of rows in each batch}
+
+\item{batch_size_segments}{Number of text segments sent to the transformer model at a time. The
+default 1 reproduces earlier versions; around 32 is a good value on a GPU. Note that this is not
+the same as batch_size, which is the number of texts processed per R batch.}
 
 \item{remove_non_ascii}{(bolean) TRUE warns and removes non-ascii (using textFindNonASCII()).}
 

@@ -1,6 +1,43 @@
 # text (development versions)
 
 <!-- README.md is generated from README.Rmd. Please edit that file -->
+# text 1.9.4
+- `textEmbed()` can now produce DLATK-style embeddings with `embedding_style = "dlatk"`. Two new
+  arguments control this: `segmentation` ("windows" [default; consecutive ~510-token windows cut
+  across sentence boundaries], "sentence_pairs" [DLATK's method: each segment is
+  `[CLS] sentence_i [SEP] sentence_i+1 [SEP]`] or "sentences" [each sentence encoded on its own]) and
+  `aggregation_style` ("tokens" [default; every token weighted equally] or "sentences" [tokens are
+  aggregated within each sentence first and every sentence is weighted equally, as DLATK does]).
+  `embedding_style = "dlatk"` sets `segmentation = "sentence_pairs"` and
+  `aggregation_style = "sentences"`. In a test on 951 long interview transcripts, DLATK-style
+  embeddings predicted clearly better (e.g., r = .68 -> .75 with the same ridge model); the sentence
+  weighting is what matters. The defaults reproduce earlier output exactly.
+- New `batch_size_segments` argument in `textEmbed()`/`textEmbedRawLayers()`: the number of text
+  segments sent to the transformer at a time (default 1 as before; ~32 is a good value on a GPU).
+  Not to be confused with `batch_size` (texts per R batch).
+- Speed fix: when no token embeddings are requested (`keep_token_embeddings = FALSE`, no word
+  types), `textEmbed()` now computes the token -> text mean in numpy instead of transferring and
+  aggregating every token vector in R (numerically identical; removes most of the overhead for
+  long texts).
+- `textEmbedLayerAggregation()` now re-ranks `token_id` densely when "[CLS]" is in
+  `tokens_deselect` (the old subtract-by-1 assumed a single [CLS] per text, but with window or
+  sentence-pair segments there is one per segment).
+- FIXED multi-layer embeddings (e.g., `layers = 11:12`): since 1.8.0, `sortingLayers()` split each
+  token's values into contiguous blocks although they arrive layer-interleaved, so each "layer" in
+  the token output mixed dimensions from all layers (with wrong `layer_number` labels), and the
+  "concatenate" text embeddings had their columns in interleaved order. The values are now in true
+  layer blocks (first layer's dimensions first). Predictions from models trained AND applied with
+  the same version are unaffected (the change is a consistent reordering of columns), but
+  multi-layer embeddings from 1.8.0-1.9.3 should not be mixed with embeddings from this version,
+  and `textPredict()` on models trained on multi-layer embeddings from those versions will not
+  reproduce their predictions. Single-layer embeddings (e.g., the default `layers = -2`, or
+  `layers = 23`) were never affected. Note that all models in the L-BAM library use a single
+  layer (layer 23 or 11), so they are NOT affected by this bug or its fix.
+- `segmentation`/`aggregation_style` and sentence tokenization fixes in the Python layer:
+  `prepare_messages()` gained a `segmentation` argument (its `sent_tok_onthefly` argument was
+  silently ignored before), and it now resets the seen-message-id cache at the start of each call
+  so reused ids are no longer silently skipped.
+
 # text 1.9.3
 - FIXED a silent truncation of long texts in `textEmbed()`/`textEmbedRawLayers()`: texts longer than one ~510-token segment only had their FIRST segment embedded (all later segments were dropped without warning, so two texts differing only after ~510 tokens got identical embeddings). All segments are now embedded, and any residual segment mismatch prints a warning instead of being silent. Embeddings of texts longer than ~510 tokens produced by earlier versions only reflect the beginning of each text and should be recomputed.
 - Fixed `textTokenize()` and `textEmbed(decontextualize = TRUE)` on GPU/Apple Silicon devices (`tokenizer.to(device)` raised `AttributeError`; tokenizers are device-independent), a missing-id error and an unused `batch_size` argument error in the decontextualize path.

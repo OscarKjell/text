@@ -101,7 +101,11 @@ test_that("Testing DLATK textEmbed as well as train", {
 
   expect_that(text_train_results1$results$estimate[1], is_a("numeric"))
   expect_gt(text_train_results1$results$estimate[1], .3)
-  expect_equal(text_train_results1$results$estimate[[1]], .4722592, tolerance = 0.00001)
+  # tolerance loosened in 1.9.4: sortingLayers() now orders multi-layer
+  # dimensions correctly (true layer blocks instead of interleaved); ridge
+  # predictions are permutation-invariant, but glmnet's coordinate descent
+  # visits columns in order, which shifts estimates in the 4th decimal.
+  expect_equal(text_train_results1$results$estimate[[1]], .4722592, tolerance = 0.001)
 
 
   hils_predicted_scores1 <- text::textPredict(
@@ -264,7 +268,7 @@ test_that("Testing DLATK textEmbed as well as train", {
 
   expect_that(text_train_results$results$estimate[1], is_a("numeric"))
   expect_gt(text_train_results$results$estimate[1], 0.3)
-  expect_equal(text_train_results$results$estimate[[1]], 0.4722592, tolerance = 0.0001)
+  expect_equal(text_train_results$results$estimate[[1]], 0.4722592, tolerance = 0.001)  # see tolerance note above
 
 
   # Predict
@@ -274,7 +278,7 @@ test_that("Testing DLATK textEmbed as well as train", {
   )
 
   expect_that(hils_predicted_scores1[[1]][1], is_a("numeric"))
-  expect_equal(hils_predicted_scores1[[1]][1], 11.50999, tolerance = 0.000001)
+  expect_equal(hils_predicted_scores1[[1]][1], 11.50999, tolerance = 0.001)  # see tolerance note above
 
   rm(harmony_word_embeddings1)
   })
