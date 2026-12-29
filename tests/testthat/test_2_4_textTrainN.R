@@ -39,12 +39,14 @@ test_that("training with only x_append (without word embeddings)", {
 #  testthat::expect_equal(tibble_to_plot_a$results$std_err[[1]], 0.04103986, tolerance = 0.001)
 
 
-  testthat::expect_equal(tibble_to_plot_a$results$Test1[[1]], 0.1665256, tolerance = 0.001)
-  testthat::expect_equal(tibble_to_plot_a$results$Test1[[2]], 0.2451203, tolerance = 0.001)
-  testthat::expect_equal(tibble_to_plot_a$results$Test2[[1]], 0.2439266, tolerance = 0.001)
-  testthat::expect_equal(tibble_to_plot_a$results$mean[[1]], 0.2052261, tolerance = 0.001)
-  testthat::expect_equal(tibble_to_plot_a$results$std[[1]], 0.05473071, tolerance = 0.001)
-  testthat::expect_equal(tibble_to_plot_a$results$std_err[[1]], 0.01368268, tolerance = 0.001)
+  # Baselines updated for text 1.9.5: penalty_path = "grid" (new default) fits
+  # every penalty as given instead of clamping to glmnet's default lambda path.
+  testthat::expect_equal(tibble_to_plot_a$results$Test1[[1]], 0.05734608, tolerance = 0.001)
+  testthat::expect_equal(tibble_to_plot_a$results$Test1[[2]], 0.2389089, tolerance = 0.001)
+  testthat::expect_equal(tibble_to_plot_a$results$Test2[[1]], -0.07706283, tolerance = 0.001)
+  testthat::expect_equal(tibble_to_plot_a$results$mean[[1]], -0.009858376, tolerance = 0.001)
+  testthat::expect_equal(tibble_to_plot_a$results$std[[1]], 0.09504145, tolerance = 0.001)
+  testthat::expect_equal(tibble_to_plot_a$results$std_err[[1]], 0.02376036, tolerance = 0.001)
 
 
 
@@ -72,8 +74,8 @@ test_that("training with only x_append (without word embeddings)", {
 #  testthat::expect_equal(tibble_to_plot_b$results$Test1[[1]], -0.05730675, tolerance = 0.001)
 #  testthat::expect_equal(tibble_to_plot_b$results$Test1[[2]], 0.3331562, tolerance = 0.001)
 #  testthat::expect_equal(tibble_to_plot_b$results$Test2[[1]], -0.8474074, tolerance = 0.001)
-  testthat::expect_equal(tibble_to_plot_b$results$Test1[[1]], -0.2614036, tolerance = 0.001)
-  testthat::expect_equal(tibble_to_plot_b$results$Test1[[2]], 0.3869961, tolerance = 0.001)
+  testthat::expect_equal(tibble_to_plot_b$results$Test1[[1]], -0.4464750, tolerance = 0.001)
+  testthat::expect_equal(tibble_to_plot_b$results$Test1[[2]], 0.1918006, tolerance = 0.001)
   testthat::expect_equal(tibble_to_plot_b$results$Test2[[1]], -0.8474074, tolerance = 0.001)
 
 
@@ -107,9 +109,9 @@ test_that("training with only x_append (without word embeddings)", {
 #  testthat::expect_equal(tibble_to_plot_1$results$Test1[[2]], -0.1531245, tolerance = 0.0001)
 #  testthat::expect_equal(tibble_to_plot_1$results$mean[[1]],  -0.2346003, tolerance = 0.0001)
 
-  testthat::expect_equal(tibble_to_plot_1$results$Test1[[1]], -0.2693465, tolerance = 0.0001)
-  testthat::expect_equal(tibble_to_plot_1$results$Test1[[2]], -0.05520974, tolerance = 0.0001)
-  testthat::expect_equal(tibble_to_plot_1$results$mean[[1]],  -0.2693465, tolerance = 0.0001)
+  testthat::expect_equal(tibble_to_plot_1$results$Test1[[1]], 0.5033009, tolerance = 0.0001)
+  testthat::expect_equal(tibble_to_plot_1$results$Test1[[2]], -0.1006206, tolerance = 0.0001)
+  testthat::expect_equal(tibble_to_plot_1$results$mean[[1]],  0.5033009, tolerance = 0.0001)
 
 
   plot_object_1 <- textTrainNPlot(
@@ -140,9 +142,9 @@ test_that("training with only x_append (without word embeddings)", {
 #  testthat::expect_equal(tibble_to_plot_2$results$Test1[[2]], 0.4013327, tolerance = 0.0001)
 #  testthat::expect_equal(tibble_to_plot_2$results$mean[[1]], 0.08913115, tolerance = 0.0001)
 
-  testthat::expect_equal(tibble_to_plot_2$results$Test1[[1]], 0.05921353, tolerance = 0.0001)
-  testthat::expect_equal(tibble_to_plot_2$results$Test1[[2]], 0.4940671, tolerance = 0.0001)
-  testthat::expect_equal(tibble_to_plot_2$results$mean[[1]], 0.05921353, tolerance = 0.0001)
+  testthat::expect_equal(tibble_to_plot_2$results$Test1[[1]], -0.3634384, tolerance = 0.0001)
+  testthat::expect_equal(tibble_to_plot_2$results$Test1[[2]], 0.2449547, tolerance = 0.0001)
+  testthat::expect_equal(tibble_to_plot_2$results$mean[[1]], -0.3634384, tolerance = 0.0001)
 
 
   plot_object_1 <- textTrainNPlot(

@@ -38,7 +38,8 @@ fit_model_rmse <- function(object,
                            preprocess_step_center = TRUE,
                            preprocess_step_scale = TRUE,
                            impute_missing = FALSE,
-                           weights = NULL) {
+                           weights = NULL,
+                           path_values = NULL) {
 
   data_train <- rsample::analysis(object)
   data_train <- tibble::as_tibble(data_train)
@@ -54,11 +55,9 @@ fit_model_rmse <- function(object,
     Nvariable_totals <- length(data_train)
     variable_names <- colnames(data_train[(first_n_predictors + 1):(Nvariable_totals - 2)])
   } else {
-    if ("strata" %in% colnames(data_train)) {
-      variable_names <- c("id_nr", "strata")
-    } else {
-      variable_names <- c("id_nr")
-    }
+    # "fold" is the precomputed stratified fold assignment from perform_nested_cv()
+    # (cv_method = "group_cv"); it must not be used as a predictor.
+    variable_names <- intersect(c("id_nr", "strata", "fold"), colnames(data_train))
   }
 
   # Get number of embeddings provided
@@ -117,6 +116,10 @@ fit_model_rmse <- function(object,
     if ("strata" %in% colnames(data_train)) {
       xy_recipe <- xy_recipe %>%
         recipes::update_role(strata, new_role = "strata")
+    }
+    if ("fold" %in% colnames(data_train)) {
+      xy_recipe <- xy_recipe %>%
+        recipes::update_role(fold, new_role = "Not_predictors")
     }
 
     if (!impute_missing) {
@@ -178,15 +181,25 @@ fit_model_rmse <- function(object,
 
   # Ridge and/or Lasso
   if (nr_predictors > 1) {
+    # One single set_engine() call per spec: a second set_engine() replaces
+    # all engine arguments, so path_values would be lost.
+    # path_values makes glmnet's lambda path run through every tuned penalty,
+    # so each penalty is fitted as given; with the default path, penalties
+    # outside it are clamped to its endpoints.
+    set_glmnet_engine <- function(spec) {
+      if (is.null(path_values)) {
+        parsnip::set_engine(spec, "glmnet")
+      } else {
+        parsnip::set_engine(spec, "glmnet", path_values = path_values)
+      }
+    }
+
     # Create and fit model help(linear_reg)
     mod_spec <-
       {
         if (model == "regression") {
-          #parsnip::linear_reg(penalty = penalty, mixture = mixture)
           parsnip::linear_reg(penalty = penalty, mixture = mixture) %>%
-            parsnip::set_engine("glmnet", case_weights = TRUE) %>%
             parsnip::set_mode("regression")
-
         } else if (model == "logistic") {
           parsnip::logistic_reg(
             mode = "classification",
@@ -201,7 +214,7 @@ fit_model_rmse <- function(object,
           )
         }
       } %>%
-      parsnip::set_engine("glmnet")
+      set_glmnet_engine()
 
     # Create Workflow (to know variable roles from recipes) help(workflow)
     wf <- workflows::workflow() %>%
@@ -389,7 +402,8 @@ fit_model_rmse_wrapper <- function(penalty = penalty,
                                    preprocess_step_center = preprocess_step_center,
                                    preprocess_step_scale = preprocess_step_scale,
                                    impute_missing = impute_missing,
-                                   weights = weights) {
+                                   weights = weights,
+                                   path_values = NULL) {
   fit_model_rmse(object,
                  model,
                  eval_measure,
@@ -401,7 +415,8 @@ fit_model_rmse_wrapper <- function(penalty = penalty,
                  preprocess_step_center = preprocess_step_center,
                  preprocess_step_scale = preprocess_step_scale,
                  impute_missing = impute_missing,
-                 weights = weights
+                 weights = weights,
+                 path_values = path_values
   )
 }
 
@@ -429,7 +444,8 @@ tune_over_cost <- function(object,
                            preprocess_step_scale = preprocess_step_scale,
                            impute_missing = impute_missing,
                            parameter_selection_method = parameter_selection_method,
-                           weights = weights) {
+                           weights = weights,
+                           path_values = NULL) {
   T1 <- Sys.time()
 
   # Number of components or percent of variance to attain; min_halving; preprocess_PCA = NULL
@@ -493,7 +509,8 @@ tune_over_cost <- function(object,
     preprocess_step_center = preprocess_step_center,
     preprocess_step_scale = preprocess_step_scale,
     impute_missing = impute_missing,
-    weights = weights
+    weights = weights,
+    path_values = path_values
   )
 
   # Sort the output to separate the rmse, predictions and truth
@@ -691,7 +708,8 @@ summarize_tune_results <- function(object,
                                    preprocess_step_scale = preprocess_step_scale,
                                    impute_missing = impute_missing,
                                    parameter_selection_method = parameter_selection_method,
-                                   weights = weights) {
+                                   weights = weights,
+                                   path_values = NULL) {
   # Return row-bound tibble containing the INNER results
   results <- purrr::map_df(
     .x = object$splits,
@@ -707,7 +725,8 @@ summarize_tune_results <- function(object,
     preprocess_step_scale = preprocess_step_scale,
     impute_missing = impute_missing,
     parameter_selection_method = parameter_selection_method,
-    weights = weights
+    weights = weights,
+    path_values = path_values
   )
   return(results)
 }
@@ -806,12 +825,16 @@ perform_nested_cv <- function(
       by = "id_nr",
       relationship = "many-to-one"  # Ensures all instances of `id_nr` get same fold
     )
-    # Step 7: Perform `group_vfold_cv()` using the assigned folds
+    # Perform the outer split on the precomputed stratified folds: grouping by
+    # "fold" gives exactly `outside_folds` groups, each one a stratified fold,
+    # and all rows of an ID stay together because fold is constant within an ID.
+    # (Grouping by "id_nr", as done before, ignored the stratification and made
+    # the outer folds random over IDs.)
     results_nested_resampling <- rsample::nested_cv(
       xy,
       outside = rsample::group_vfold_cv(
         data = xy,
-        group = "id_nr",
+        group = "fold",
         v = outside_folds
       ),
       inside = rsample::group_vfold_cv(
@@ -1112,6 +1135,19 @@ cor_weighted <- function(x, y, w) {
 
 
 
+#' Build a decreasing glmnet lambda path that includes every tuned penalty
+#'
+#' The path must be decreasing, start above the largest penalty, and include
+#' every grid value exactly, with points between them for glmnet's warm starts.
+#' @param penalty The penalty grid given to textTrainRegression().
+#' @return A decreasing numeric vector of lambda values.
+#' @noRd
+make_penalty_path <- function(penalty) {
+  lp <- log10(sort(unique(penalty)))
+  sort(unique(c(penalty, 10^seq(max(lp) + 1, min(lp), length.out = 100))), decreasing = TRUE)
+}
+
+
 #' Train word embeddings to a numeric variable.
 #'
 #' textTrainRegression() trains word embeddings to a numeric or a factor variable.
@@ -1168,7 +1204,15 @@ cor_weighted <- function(x, y, w) {
 #' that selects the number of PCA components based on number  of participants and feature (word embedding dimensions)
 #' in the data. The formula is:
 #' preprocess_PCA = round(max(min(number_features/2), number_participants/2), min(50, number_features))).
-#' @param penalty (numeric) Hyper parameter that is tuned (default = 10^seq(-16,16)).
+#' @param penalty (numeric) Hyper parameter that is tuned (default = 10^seq(-3,3)).
+#' Note that with penalty_path = "glmnet_default", values above glmnet's largest
+#' path lambda give constant (intercept-only) predictions.
+#' @param penalty_path (character) How glmnet's lambda path is set. "grid" (default):
+#' the path runs through all values in penalty (plus points between them), so every
+#' penalty is fitted as given. "glmnet_default": glmnet's own path (text <= 1.9.4).
+#' With that setting, penalties below the path's smallest lambda (often about 1 percent
+#' of the largest) all give the same model, and penalties above it give constant
+#' predictions.
 #' @param mixture A number between 0 and 1 (inclusive) that reflects the proportion of L1 regularization
 #' (i.e. lasso) in the model (for more information see the linear_reg-function in the parsnip-package).
 #' When mixture = 1, it is a pure lasso model while mixture = 0 indicates that ridge regression is being
@@ -1262,6 +1306,7 @@ textTrainRegression <- function(
     preprocess_step_scale = TRUE,
     preprocess_PCA = NA,
     penalty = 10^seq(-3, 3),
+    penalty_path = "grid",
     parameter_selection_method = "lowest_penalty",
     mixture = c(0),
     first_n_predictors = NA,
@@ -1277,6 +1322,12 @@ textTrainRegression <- function(
 
   T1_textTrainRegression <- Sys.time()
   set.seed(seed)
+
+  if (!penalty_path[[1]] %in% c("grid", "glmnet_default")) {
+    stop("penalty_path must be \"grid\" or \"glmnet_default\".")
+  }
+  penalty_path <- penalty_path[[1]]
+  path_values <- if (penalty_path == "grid") make_penalty_path(penalty) else NULL
 
   all_we <- x
 
@@ -1496,7 +1547,8 @@ textTrainRegression <- function(
       preprocess_step_scale = preprocess_step_scale,
       impute_missing = impute_missing,
       parameter_selection_method = parameter_selection_method,
-      weights = weights
+      weights = weights,
+      path_values = path_values
     )
   } else if (multi_cores_use == TRUE) {
     # The multisession plan uses the local cores to process the inner resampling loop.
@@ -1517,7 +1569,8 @@ textTrainRegression <- function(
       preprocess_step_scale = preprocess_step_scale,
       impute_missing = impute_missing,
       parameter_selection_method = parameter_selection_method,
-      weights = weights
+      weights = weights,
+      path_values = path_values
     )
   }
 
@@ -1548,7 +1601,8 @@ textTrainRegression <- function(
       preprocess_step_center = preprocess_step_center,
       preprocess_step_scale = preprocess_step_scale,
       impute_missing = impute_missing,
-      weights = list(weights)
+      weights = list(weights),
+      path_values = list(path_values)
     ),
     # this is THE function for the regression models
     fit_model_rmse
@@ -1637,12 +1691,10 @@ textTrainRegression <- function(
   ##### Construct final model to be saved and applied on other data  ########
   ############################################################################
 
-  if ("strata" %in% colnames(xy)) {
-    xy_all <- xy %>%
-      dplyr::select(-strata)
-  } else {
-    xy_all <- xy
-  }
+  # Drop the strata and (for cv_method = "group_cv") fold helper columns so
+  # they are not treated as predictors in the final model.
+  xy_all <- xy %>%
+    dplyr::select(-dplyr::any_of(c("strata", "fold")))
 
   # If weights are used, wrap them correctly with importance_weights()
   if (!is.null(weights) && "weights_in_text" %in% colnames(xy_all)) {
@@ -1800,7 +1852,8 @@ textTrainRegression <- function(
   nr_predictors <- length(nr_predictors)
 
   ####### NEW ENVIRONMENT
-  model_save_small_size <- function(xy_all, final_recipe, penalty, mixture, model, nr_predictors) {
+  model_save_small_size <- function(xy_all, final_recipe, penalty, mixture, model, nr_predictors,
+                                    path_values = NULL) {
     env_final_model <- new.env(parent = globalenv())
     env_final_model$xy_all <- xy_all
     env_final_model$final_recipe <- final_recipe
@@ -1809,6 +1862,7 @@ textTrainRegression <- function(
     env_final_model$model <- model
     env_final_model$nr_predictors <- nr_predictors
     env_final_model$statisticalMode <- statisticalMode
+    env_final_model$path_values <- path_values
     env_final_model$`%>%` <- `%>%`
 
     final_predictive_model <- with(env_final_model, {
@@ -1822,8 +1876,16 @@ textTrainRegression <- function(
             parsnip::multinom_reg(mode = "classification", penalty = penalty_mode, mixture = mixture_mode)
           }
 
-        final_predictive_model_spec <- final_predictive_model_spec %>%
-          parsnip::set_engine("glmnet", case_weights = TRUE)
+        # The saved model keeps path_values in its spec, so that textPredict()
+        # on a saved model predicts at the same penalty. (case_weights is not a
+        # glmnet engine argument; case weights reach glmnet through
+        # workflows::add_case_weights() below.)
+        final_predictive_model_spec <-
+          if (is.null(path_values)) {
+            parsnip::set_engine(final_predictive_model_spec, "glmnet")
+          } else {
+            parsnip::set_engine(final_predictive_model_spec, "glmnet", path_values = path_values)
+          }
 
         # Create Workflow (to know variable roles from recipes) help(workflow)
         wf_final <- workflows::workflow() %>%
@@ -1868,7 +1930,8 @@ textTrainRegression <- function(
     results_split_parameter$penalty,
     results_split_parameter$mixture,
     model,
-    nr_predictors
+    nr_predictors,
+    path_values = path_values
   )
 
 
@@ -1895,6 +1958,10 @@ textTrainRegression <- function(
   inside_strata_y_description <- paste("inside_strata = ", deparse(inside_strata))
 
   penalty_setting <- paste("penalty_setting = ", deparse(penalty))
+  penalty_path_setting <- paste0(
+    "penalty_path = ", penalty_path,
+    if (!is.null(path_values)) paste0(" (n path values = ", length(path_values), ")") else ""
+  )
   mixture_setting <- paste("mixture_setting = ", deparse(mixture))
   preprocess_PCA_setting <- paste("preprocess_PCA_setting = ", deparse(preprocess_PCA))
   first_n_predictors_setting <- paste("first_n_predictors_setting = ", deparse(first_n_predictors))
@@ -1959,6 +2026,7 @@ textTrainRegression <- function(
     inside_folds_description,
     inside_strata_y_description,
     penalty_setting,
+    penalty_path_setting,
     penalty_description,
     penalty_fold_description,
     mixture_setting,

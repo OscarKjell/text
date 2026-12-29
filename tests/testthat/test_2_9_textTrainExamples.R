@@ -49,7 +49,8 @@ test_that("textExamples tests", {
 
 
   testthat::expect_equal(examples_1d$examples$x_variable[1:5],
-                         c(18.42818, 19.31093, 20.62074, 20.67785, 20.94722),
+                         # 1.9.5 baseline (penalty_path = "grid")
+                         c(18.72569, 19.31359, 20.62145, 20.67777, 20.94642),
                        #  c(21.73246, 21.67444, 21.62215, 21.41840, 21.03447),
                          tolerance = 0.0001)
   testthat::expect_equal(examples_1d$examples$x_variable_grouped[1:10],
@@ -88,7 +89,7 @@ test_that("textExamples tests", {
 #                         "I wish I was more at peace but the imbalance in my life is hurting those chances. I don't know what to do with the relationships I currently have. I feel incompatible but somehow unable to get rid of those relationships. Its almost like I enjoy it for some odd reason. I may just like arguing and therefore seem to stay in this depressing cycle.")
 
   testthat::expect_equal(examples_2d$examples$x_variable[1:5],
-                         c(20.67785, 23.74134, 24.44149, 35.97318, 24.96579), tolerance = 0.0001)
+                         c(20.67777, 23.74132, 24.44130, 36.22650, 25.21317), tolerance = 0.0001)  # 1.9.5 baseline
   testthat::expect_equal(examples_2d$examples$harmonytexts[13],
                          "While in harmony with other people, I don't feel in harmony in my own life or with myself. I feel conflicted about listening to what my body needs. I don't know what direction to go with my life or how to get there. I feel completely overwhelmed with trying to figure that out. Part of me wants to give up, and part of me wants to keep going just to prove the people who think I can't do it wrong.")
 
@@ -122,7 +123,7 @@ test_that("textExamples tests", {
 
 
   testthat::expect_equal(examples_error$examples$x_variable[1:5],
-                         c(20.67785, 23.74134, 24.44149, 35.97318, 24.96579), tolerance = 0.0001)
+                         c(20.67777, 23.74132, 24.44130, 36.22650, 25.21317), tolerance = 0.0001)  # 1.9.5 baseline
   testthat::expect_equal(examples_error$examples$text[6],
                          "I pray in thanksgiving of all the blessings I have received and for guidance in all aspects of my life. Especially for the things I worry about or can't control. I feel I know myself and have expectations of myself and how I deal with people and situations. I am disappointed in myself when I don't handle things as well as I should. I sometimes have to remind myself to let go and move on after failing.")
 

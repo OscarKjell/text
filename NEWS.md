@@ -1,6 +1,37 @@
 # text (development versions)
 
 <!-- README.md is generated from README.Rmd. Please edit that file -->
+# text 1.9.5
+
+## Model results change: `textTrainRegression()` now fits every penalty it is asked to fit
+- `textTrainRegression()` now fits every value in `penalty`. Previously, parsnip fitted glmnet
+  along glmnet's own default lambda path and only predicted at the requested penalty: values
+  below the path's smallest lambda (often < ~1-5 for ridge on embeddings, since the path stops at
+  about 1 percent of the largest lambda when n < p) were silently replaced by the path minimum
+  (so e.g. penalty = 0.001, 0.01, 0.1 and 1 all gave the SAME model), and values above the
+  largest lambda gave constant (intercept-only) predictions. The tuning could therefore only
+  choose among a few distinct models, and the smallest effective penalty was often stronger than
+  optimal. A new argument `penalty_path` controls this: `"grid"` (default) makes glmnet's lambda
+  path run through all values in `penalty` (plus points between them for warm starts), so every
+  penalty is fitted as given; `penalty_path = "glmnet_default"` reproduces text <= 1.9.4 exactly.
+  Expect somewhat higher accuracy for ridge on embeddings (on 951 interview transcripts with
+  1,024-dimensional embeddings, test-fold r for one outcome went from .765 to .778, matching
+  exact ridge). The saved final model keeps the path in its specification, so predictions on new
+  data use the same penalty. The chosen `penalty_path` (and the number of path values) is
+  recorded in `model_description`.
+- Fixed a related hidden bug: `fit_model_rmse()` called `parsnip::set_engine()` twice on the
+  regression specification; the second call replaced (emptied) all engine arguments from the
+  first. The dead `case_weights = TRUE` engine argument was removed (case weights reach glmnet
+  through `workflows::add_case_weights()`, as before); weighted fits are unchanged.
+
+## `cv_method = "group_cv"` now uses `strata`
+- With `cv_method = "group_cv"` and a `strata` variable, stratified fold assignments were
+  computed but never used: the outer folds were grouped by ID only, i.e. random over IDs.
+  The outer split is now grouped by the precomputed stratified fold assignment, so each outer
+  fold is stratified and all rows of an ID still stay together. The fold-assignment helper
+  column is also no longer treated as a predictor (it previously leaked into the model in
+  group_cv runs). `cv_method = "cv_folds"` with strata was correct and is unchanged.
+
 # text 1.9.4
 - `textEmbed()` can now produce DLATK-style embeddings with `embedding_style = "dlatk"`. Two new
   arguments control this: `segmentation` ("windows" [default; consecutive ~510-token windows cut

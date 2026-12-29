@@ -67,7 +67,12 @@ test_that("Testing DLATK textEmbed as well as train", {
   text_train_results_size <- text::textTrainRegression(
     x = harmony_word_embeddings1$texts["satisfactiontexts"],
     y = Language_based_assessment_data_8["hilstotal"][1:20,],
+    # penalty = 1e-16 relies on the pre-1.9.5 behavior where penalties below
+    # glmnet's default path were clamped to the path minimum (i.e., "the
+    # smallest sensible ridge penalty"). With penalty_path = "grid" (the 1.9.5
+    # default) 1e-16 would be fitted as given (~OLS on p >> n) and overfit.
     penalty = 1e-16,
+    penalty_path = "glmnet_default",
     multi_cores = multi_cores
   )
 
@@ -96,6 +101,7 @@ test_that("Testing DLATK textEmbed as well as train", {
     # preprocess_PCA = c(0.20),
     preprocess_PCA = NA,
     penalty = 1e-16,
+    penalty_path = "glmnet_default",  # see comment at the first 1e-16 above
     multi_cores = multi_cores
   )
 
@@ -134,6 +140,7 @@ test_that("Testing DLATK textEmbed as well as train", {
     # preprocess_PCA = c(0.20),
     preprocess_PCA = NA,
     penalty = 1e-16,
+    penalty_path = "glmnet_default",  # see comment at the first 1e-16 above
     multi_cores = multi_cores
   )
   expect_that(train_x_append$language_distribution, is_a("tbl_df"))
@@ -263,6 +270,7 @@ test_that("Testing DLATK textEmbed as well as train", {
     # preprocess_PCA = c(0.20),
     preprocess_PCA = NA,
     penalty = 1e-16,
+    penalty_path = "glmnet_default",  # see comment at the first 1e-16 above
     multi_cores = multi_cores
   )
 

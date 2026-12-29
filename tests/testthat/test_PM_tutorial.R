@@ -90,7 +90,8 @@ test_that("PM tutorial", {
 
   #original
   #expect_equal(model_satisfactiontext_swls$results[[4]][[1]], 0.5385082, tolerance = 0.00001)
-  expect_equal(model_satisfactiontext_swls$results[[4]][[1]], 0.6108668, tolerance = 0.00001)
+  # baseline updated for 1.9.5 penalty_path = "grid"
+  expect_equal(model_satisfactiontext_swls$results[[4]][[1]], 0.5744705, tolerance = 0.00001)
 
   # OUTPUT:
 

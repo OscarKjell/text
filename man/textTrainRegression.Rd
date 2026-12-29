@@ -27,6 +27,7 @@ textTrainRegression(
   preprocess_step_scale = TRUE,
   preprocess_PCA = NA,
   penalty = 10^seq(-3, 3),
+  penalty_path = "grid",
   parameter_selection_method = "lowest_penalty",
   mixture = c(0),
   first_n_predictors = NA,
@@ -116,7 +117,16 @@ that selects the number of PCA components based on number  of participants and f
 in the data. The formula is:
 preprocess_PCA = round(max(min(number_features/2), number_participants/2), min(50, number_features))).}
 
-\item{penalty}{(numeric) Hyper parameter that is tuned (default = 10^seq(-16,16)).}
+\item{penalty}{(numeric) Hyper parameter that is tuned (default = 10^seq(-3,3)).
+Note that with penalty_path = "glmnet_default", values above glmnet's largest
+path lambda give constant (intercept-only) predictions.}
+
+\item{penalty_path}{(character) How glmnet's lambda path is set. "grid" (default):
+the path runs through all values in penalty (plus points between them), so every
+penalty is fitted as given. "glmnet_default": glmnet's own path (text <= 1.9.4).
+With that setting, penalties below the path's smallest lambda (often about 1 percent
+of the largest) all give the same model, and penalties above it give constant
+predictions.}
 
 \item{parameter_selection_method}{If several results are tied for different parameters (i.e., penalty or mixture),
 then select the "lowest_penalty", "highest_penalty", "median_penalty", or "lowest_mixture", the "highest_mixture" or

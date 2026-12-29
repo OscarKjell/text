@@ -359,7 +359,9 @@ test_that("textTrainLists Regression produces a list of results with prediction 
 
   testthat::expect_that(model_list_2rs, testthat::is_a("list"))
   testthat::expect_is(model_list_2rs$results$correlation[1], "character")
-  testthat::expect_equal(as.numeric(model_list_2rs$results$correlation[1]), .3744373834122,
+    # Baselines updated for text 1.9.5: penalty_path = "grid" (new default) fits
+  # every penalty as given instead of clamping to glmnet's default path.
+  testthat::expect_equal(as.numeric(model_list_2rs$results$correlation[1]), .3744377227,
                          tolerence = 0.0000000001) # "0.374437383412246" "0.374436371225743"
 
 
@@ -418,7 +420,8 @@ test_that("textTrainRegression adding word_embedding together", {
 
   testthat::expect_that(multi_we_PCA_09, testthat::is_a("list"))
   testthat::expect_is(multi_we_PCA_09$results[[1]][[1]], "numeric")
-  testthat::expect_equal(multi_we_PCA_09$results[[1]][[1]], 1.159983, tolerance = 0.0001)
+  # baseline updated for 1.9.5 penalty_path = "grid"
+  testthat::expect_equal(multi_we_PCA_09$results[[1]][[1]], 1.161056, tolerance = 0.0001)
 
 
   # Prediction based on multiple we
@@ -461,7 +464,8 @@ test_that("textTrainRegression adding word_embedding together", {
 
   testthat::expect_that(multi_we_PCA_NA, testthat::is_a("list"))
   testthat::expect_is(multi_we_PCA_NA$results[[1]][[1]], "numeric")
-  testthat::expect_equal(multi_we_PCA_NA$results[[1]][[1]], 1.58414, tolerance = 0.001)
+  # baseline updated for 1.9.5 penalty_path = "grid"
+  testthat::expect_equal(multi_we_PCA_NA$results[[1]][[1]], 1.587845, tolerance = 0.001)
 })
 
 
@@ -484,7 +488,8 @@ test_that("training with only x_append (without word embeddings)", {
     multi_cores = FALSE
   )
   testthat::expect_that(emb_append, testthat::is_a("list"))
-  testthat::expect_equal(emb_append$results[[1]][[1]], 8.180356, tolerance = 0.00001)
+  # baseline updated for 1.9.5 penalty_path = "grid"
+  testthat::expect_equal(emb_append$results[[1]][[1]], 8.185370, tolerance = 0.00001)
 
   model_emb_append <- text::textPredict(
     model_info = emb_append,
@@ -508,7 +513,10 @@ test_that("training with only x_append (without word embeddings)", {
   )
 
   testthat::expect_that(model_no_append, testthat::is_a("list"))
-  testthat::expect_equal(model_no_append$results[[1]][[1]], 339.6473, tolerance = 0.1)
+  # Baseline updated for 1.9.5 penalty_path = "grid": y (swlstotal) is itself a
+  # predictor here, so with penalty = 0.001 actually fitted (instead of clamped
+  # to glmnet's path minimum) the fit is near-perfect and the t-value explodes.
+  testthat::expect_equal(model_no_append$results[[1]][[1]], 262327.6, tolerance = 0.1)
 
 
   model_no_append_preds <- text::textPredict(
@@ -517,7 +525,8 @@ test_that("training with only x_append (without word embeddings)", {
     x_append = Language_based_assessment_data_8[6:7]
     )
 
-  testthat::expect_equal(model_no_append_preds$`_swlstotal_age_swlstotalpred`[[1]], 6.426066, tolerance = 0.00001)
-  testthat::expect_equal(model_no_append_preds$`_swlstotal_age_swlstotalpred`[[2]], 15.50044, tolerance = 0.00001)
+  # baselines updated for 1.9.5: near-exact self-prediction (true values 5 and 15)
+  testthat::expect_equal(model_no_append_preds$`_swlstotal_age_swlstotalpred`[[1]], 5.001890, tolerance = 0.00001)
+  testthat::expect_equal(model_no_append_preds$`_swlstotal_age_swlstotalpred`[[2]], 15.000660, tolerance = 0.00001)
 
 })
