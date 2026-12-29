@@ -15,6 +15,7 @@ textClean(
   money = TRUE,
   creditcard = TRUE,
   bitcoin = TRUE,
+  nano = TRUE,
   location = TRUE,
   ssn = TRUE,
   at_symbol = TRUE,
@@ -41,6 +42,8 @@ textClean(
 \item{creditcard}{(boolean)}
 
 \item{bitcoin}{(boolean)}
+
+\item{nano}{(boolean) Nano (XNO) account addresses (nano_... or xrb_...).}
 
 \item{location}{(boolean)}
 

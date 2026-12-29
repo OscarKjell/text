@@ -12,6 +12,8 @@ ipv6             = re.compile('\s*(?!.*::.*::)(?:(?!:)|:(?=:))(?:[0-9a-f]{0,4}(?
 price            = re.compile('[$]\s?[+-]?[0-9]{1,3}(?:(?:,?[0-9]{3}))*(?:\.[0-9]{1,2})?')
 credit_card      = re.compile('((?:(?:\\d{4}[- ]?){3}\\d{4}|\\d{15,16}))(?![\\d])')
 btc_address      = re.compile('(?<![a-km-zA-HJ-NP-Z0-9])[13][a-km-zA-HJ-NP-Z0-9]{26,33}(?![a-km-zA-HJ-NP-Z0-9])')
+# Nano (XNO) account: nano_ (or legacy xrb_) + 60 characters of Nano's base32 alphabet (no 0, 2, l or v)
+nano_address     = re.compile(r'(?<![A-Za-z0-9_])(?:nano|xrb)_[13][13-9a-km-uw-z]{59}(?![A-Za-z0-9_])')
 street_address   = re.compile('\d{1,4} [\w\s]{1,20}(?:street|st|avenue|ave|road|rd|highway|hwy|square|sq|trail|trl|drive|dr|court|ct|park|parkway|pkwy|circle|cir|boulevard|blvd)\W?(?=\s|$)', re.IGNORECASE)
 zip_code         = re.compile(r'\b\d{5}(?:[-\s]\d{4})?\b')
 po_box           = re.compile(r'P\.? ?O\.? Box \d+', re.IGNORECASE)
@@ -33,6 +35,7 @@ regexes = {
   "prices"           : price,
   "credit_cards"     : credit_card,
   "btc_addresses"    : btc_address,
+  "nano_addresses"   : nano_address,
   "street_addresses" : street_address,
   "zip_codes"        : zip_code,
   "po_boxes"         : po_box,
@@ -52,6 +55,7 @@ def remove_pii(text,
             money = True,
             creditcard = True,
             bitcoin = True,
+            nano = True,
             location = True,
             ssn = True,
             at_symbol = True,
@@ -71,6 +75,7 @@ def remove_pii(text,
     if money: string_match_func_list.append(("<MONEY>", regexes["prices"].finditer))
     if creditcard: string_match_func_list.append(("<CREDITCARD>", regexes["credit_cards"].finditer))
     if bitcoin: string_match_func_list.append(("<BITCOIN_ADDRESS>", regexes["btc_addresses"].finditer))
+    if nano: string_match_func_list.append(("<NANO_ADDRESS>", regexes["nano_addresses"].finditer))
     if location: 
         string_match_func_list.append(("<STREET_ADDRESS>", regexes["street_addresses"].finditer))
         string_match_func_list.append(("<ZIP_CODE>", regexes["zip_codes"].finditer))
@@ -83,7 +88,8 @@ def remove_pii(text,
     
     for string_match_func in string_match_func_list:
         for match_item in string_match_func[1](text):
-            str_to_remove = text[match_item.start():match_item.end()]
+            # the match itself: `text` changes as matches are replaced, so its old offsets no longer apply
+            str_to_remove = match_item.group(0)
             if replace:
                 text = text.replace(str_to_remove, string_match_func[0])
             else:

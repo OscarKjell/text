@@ -157,6 +157,7 @@ textDescriptives <- function(words,
 #' @param money (boolean)
 #' @param creditcard (boolean)
 #' @param bitcoin (boolean)
+#' @param nano (boolean) Nano (XNO) account addresses (nano_... or xrb_...).
 #' @param location (boolean)
 #' @param ssn (boolean)
 #' @param at_symbol (boolean)
@@ -175,6 +176,7 @@ textClean <- function(
     money = TRUE,
     creditcard = TRUE,
     bitcoin = TRUE,
+    nano = TRUE,
     location = TRUE,
     ssn = TRUE,
     at_symbol = TRUE,
@@ -200,6 +202,7 @@ textClean <- function(
     money = money,
     creditcard = creditcard,
     bitcoin = bitcoin,
+    nano = nano,
     location = location,
     ssn = ssn,
     at_symbol = at_symbol,
